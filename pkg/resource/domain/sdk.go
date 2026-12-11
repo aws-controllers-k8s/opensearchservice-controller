@@ -604,7 +604,7 @@ func (rm *resourceManager) sdkCreate(
 	resp, err = rm.sdkapi.CreateDomain(ctx, input)
 	if err != nil && isServiceLinkedRoleMissing(err) {
 		rm.metrics.RecordAPICall("CREATE", "CreateDomain", err)
-		return nil, requeueWaitServiceLinkedRole
+		return nil, requeueWaitServiceLinkedRole(desired.ko.CreationTimestamp.Time)
 	}
 
 	rm.metrics.RecordAPICall("CREATE", "CreateDomain", err)

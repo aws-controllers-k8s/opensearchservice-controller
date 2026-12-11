@@ -18,6 +18,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	ackv1alpha1 "github.com/aws-controllers-k8s/runtime/apis/core/v1alpha1"
 	ackcompare "github.com/aws-controllers-k8s/runtime/pkg/compare"
@@ -55,13 +56,27 @@ var (
 		errors.New("AWS rejected the change; another change is already in progress on the domain"),
 		ackrequeue.DefaultRequeueAfterDuration,
 	)
-	// Must not wrap the AWS error: terminalAWSError unwraps it and would
-	// still mark the resource terminal.
-	requeueWaitServiceLinkedRole = ackrequeue.NeededAfter(
-		errors.New("waiting for the OpenSearch service-linked role that AWS creates on the first VPC domain create"),
-		ackrequeue.DefaultRequeueAfterDuration,
-	)
 )
+
+const (
+	serviceLinkedRoleMinRequeue = ackrequeue.DefaultRequeueAfterDuration
+	serviceLinkedRoleMaxRequeue = 15 * time.Minute
+)
+
+// requeueWaitServiceLinkedRole backs off by the CR's age, since CreateDomain
+// only runs before the domain exists. Must not wrap the AWS error, or
+// terminalAWSError would unwrap it and mark the resource terminal.
+func requeueWaitServiceLinkedRole(created time.Time) *ackrequeue.RequeueNeededAfter {
+	delay := serviceLinkedRoleRequeueDelay(time.Since(created)).Round(time.Second)
+	return ackrequeue.NeededAfter(
+		fmt.Errorf("CreateDomain needs the AWSServiceRoleForAmazonOpenSearchService service-linked role; retrying in %s. Create it or grant the controller's role iam:CreateServiceLinkedRole", delay),
+		delay,
+	)
+}
+
+func serviceLinkedRoleRequeueDelay(age time.Duration) time.Duration {
+	return min(max(age, serviceLinkedRoleMinRequeue), serviceLinkedRoleMaxRequeue)
+}
 
 // changeInProgressMessage is the ValidationException text AWS returns when the
 // domain already has a configuration change or service software update running.
@@ -69,7 +84,6 @@ const changeInProgressMessage = "A change/update is in progress"
 
 // serviceLinkedRoleMessage is the ValidationException text CreateDomain returns
 // for a VPC domain when the account has no OpenSearch service-linked role yet.
-// AWS creates the role during that call, so a retry succeeds.
 const serviceLinkedRoleMessage = "enable a service-linked role"
 
 // isChangeAlreadyInProgress reports whether err is the transient
