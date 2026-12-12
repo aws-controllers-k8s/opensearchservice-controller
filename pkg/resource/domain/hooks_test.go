@@ -17,6 +17,7 @@ import (
 	"errors"
 	"fmt"
 	"testing"
+	"time"
 
 	svcsdktypes "github.com/aws/aws-sdk-go-v2/service/opensearch/types"
 	"github.com/aws/smithy-go"
@@ -128,11 +129,34 @@ func TestIsServiceLinkedRoleMissing(t *testing.T) {
 	}
 }
 
-// The requeue error must not unwrap to the AWS error, or updateConditions
-// would still mark the resource terminal.
-func TestRequeueWaitServiceLinkedRoleIsNotTerminal(t *testing.T) {
+func TestRequeueWaitServiceLinkedRole(t *testing.T) {
+	tests := []struct {
+		name string
+		age  time.Duration
+		want time.Duration
+	}{
+		{name: "new resource starts at the minimum", age: 0, want: 30 * time.Second},
+		{name: "young resource is raised to the minimum", age: 10 * time.Second, want: 30 * time.Second},
+		{name: "delay grows with resource age", age: 4 * time.Minute, want: 4 * time.Minute},
+		{name: "old resource is capped", age: 3 * time.Hour, want: 15 * time.Minute},
+	}
 	rm := &resourceManager{}
-	if rm.terminalAWSError(requeueWaitServiceLinkedRole) {
-		t.Fatal("requeueWaitServiceLinkedRole is classified as a terminal AWS error")
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := serviceLinkedRoleRequeueDelay(tt.age); got != tt.want {
+				t.Errorf("serviceLinkedRoleRequeueDelay(%v) = %v, want %v", tt.age, got, tt.want)
+			}
+			err := requeueWaitServiceLinkedRole(time.Now().Add(-tt.age))
+			if got := err.Duration(); got < tt.want || got > tt.want+time.Second {
+				t.Errorf("requeueWaitServiceLinkedRole().Duration() = %v, want %v", got, tt.want)
+			}
+			wantMsg := fmt.Sprintf("CreateDomain needs the AWSServiceRoleForAmazonOpenSearchService service-linked role; retrying in %s. Create it or grant the controller's role iam:CreateServiceLinkedRole", err.Duration())
+			if got := err.Unwrap().Error(); got != wantMsg {
+				t.Errorf("requeueWaitServiceLinkedRole() message = %q, want %q", got, wantMsg)
+			}
+			if rm.terminalAWSError(err) {
+				t.Error("requeueWaitServiceLinkedRole is classified as a terminal AWS error")
+			}
+		})
 	}
 }
